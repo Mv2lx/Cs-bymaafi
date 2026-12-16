@@ -1,0 +1,6 @@
+{
+  "name": "Condor Production Manager",
+  "description": "Système ERP industriel de suivi de production, d'intégration MES, de gestion des arrivages et de suivi des stocks Kits CLIM pour Condor Electronics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
