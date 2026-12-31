@@ -3,6 +3,7 @@ import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   brands,
+  dailyTargets,
   inventoryTransactions,
   kits,
   mesImports,
@@ -269,6 +270,94 @@ dashboardRoutes.get(
         .orderBy(desc(inventoryTransactions.id))
         .limit(8);
 
+      // Planning vs Actual Production Dashboard (computed directly from daily_targets + filteredProduction)
+      const targetConds = [];
+      if (startDate) targetConds.push(gte(dailyTargets.targetDate, startDate));
+      if (endDate) targetConds.push(lte(dailyTargets.targetDate, endDate));
+      if (month) targetConds.push(sql`${dailyTargets.targetDate} LIKE ${month + '%'}`);
+      else if (year) targetConds.push(sql`${dailyTargets.targetDate} LIKE ${year + '%'}`);
+      if (brandId && Number.isFinite(brandId)) targetConds.push(eq(dailyTargets.brandId, brandId));
+      if (lineId && Number.isFinite(lineId)) targetConds.push(eq(dailyTargets.productionLineId, lineId));
+      if (modelCode) targetConds.push(eq(dailyTargets.rawMesCode, modelCode));
+
+      const filteredTargets = await db
+        .select()
+        .from(dailyTargets)
+        .where(targetConds.length ? and(...targetConds) : undefined)
+        .orderBy(dailyTargets.targetDate);
+
+      const classifyTargetStatus = (actual: number, planned: number): 'ABOVE' | 'EQUAL' | 'BELOW' | 'NO_TARGET' => {
+        if (planned <= 0) return 'NO_TARGET';
+        if (actual > planned) return 'ABOVE';
+        if (actual === planned) return 'EQUAL';
+        return 'BELOW';
+      };
+
+      const plannedByDate = new Map<string, number>();
+      const matchedProdByDate = new Map<string, Map<number, number>>();
+      let planningTargetsAbove = 0;
+      let planningTargetsEqual = 0;
+      let planningTargetsBelow = 0;
+
+      for (const t of filteredTargets) {
+        plannedByDate.set(t.targetDate, (plannedByDate.get(t.targetDate) ?? 0) + t.targetQty);
+        const matchingProds = filteredProduction.filter((p) => {
+          if (p.workDate !== t.targetDate) return false;
+          if (t.rawMesCode && p.rawMesCode !== t.rawMesCode) return false;
+          if (t.productionLineId && p.productionLineId !== t.productionLineId) return false;
+          if (t.brandId && p.brandId !== t.brandId) return false;
+          return true;
+        });
+        const targetActual = matchingProds.reduce((sum, p) => sum + p.realQty, 0);
+        const tStatus = classifyTargetStatus(targetActual, t.targetQty);
+        if (tStatus === 'ABOVE') planningTargetsAbove += 1;
+        else if (tStatus === 'EQUAL') planningTargetsEqual += 1;
+        else if (tStatus === 'BELOW') planningTargetsBelow += 1;
+
+        const dateMatched = matchedProdByDate.get(t.targetDate) ?? new Map<number, number>();
+        for (const p of matchingProds) {
+          dateMatched.set(p.id, p.realQty);
+        }
+        matchedProdByDate.set(t.targetDate, dateMatched);
+      }
+
+      const allComparisonDates = Array.from(
+        new Set([...plannedByDate.keys(), ...dailyMap.keys()]),
+      ).sort((a, b) => a.localeCompare(b));
+
+      const dailyComparison = allComparisonDates.map((date) => {
+        const plannedQty = plannedByDate.get(date) ?? 0;
+        const actualQty = dailyMap.get(date)?.realQty ?? 0;
+        const gap = actualQty - plannedQty;
+        const rate = plannedQty > 0 ? Number(((actualQty / plannedQty) * 100).toFixed(1)) : 0;
+        return {
+          date,
+          plannedQty,
+          actualQty,
+          gap,
+          rate,
+          status: classifyTargetStatus(actualQty, plannedQty),
+        };
+      });
+
+      const plannedTotalTargets = filteredTargets.reduce((sum, t) => sum + t.targetQty, 0);
+      const actualMatchedIds = new Set<number>();
+      let actualAgainstTargets = 0;
+      for (const map of matchedProdByDate.values()) {
+        for (const [prodId, qty] of map.entries()) {
+          if (!actualMatchedIds.has(prodId)) {
+            actualMatchedIds.add(prodId);
+            actualAgainstTargets += qty;
+          }
+        }
+      }
+
+      const effectivePlanned = plannedTotalTargets > 0 ? plannedTotalTargets : planTotal;
+      const effectiveActual = plannedTotalTargets > 0 ? actualAgainstTargets : productionTotale;
+      const planningGap = effectiveActual - effectivePlanned;
+      const planningAchievementRate =
+        effectivePlanned > 0 ? Number(((effectiveActual / effectivePlanned) * 100).toFixed(1)) : 0;
+
       res.json({
         kpis: {
           productionTotale,
@@ -280,6 +369,19 @@ dashboardRoutes.get(
           ecartPlanReal,
           tauxRealisation,
           totalRepairQty,
+        },
+        planningDashboard: {
+          source: plannedTotalTargets > 0 ? 'daily_targets' : 'mes_plan',
+          targetCount: filteredTargets.length,
+          plannedQty: effectivePlanned,
+          actualQty: effectiveActual,
+          gap: planningGap,
+          achievementRate: planningAchievementRate,
+          status: classifyTargetStatus(effectiveActual, effectivePlanned),
+          targetsAbove: planningTargetsAbove,
+          targetsEqual: planningTargetsEqual,
+          targetsBelow: planningTargetsBelow,
+          dailyComparison,
         },
         charts: {
           dailyEvolution: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),

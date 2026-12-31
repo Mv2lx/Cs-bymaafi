@@ -8,7 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 import type { AuthUser, KitItem } from '../types/erp.ts';
 
 interface ShipmentDetailRow {

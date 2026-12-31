@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Search } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 import type { KitSummary } from '../types/erp.ts';
 
 interface LedgerEntry {

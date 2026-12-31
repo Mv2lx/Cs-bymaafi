@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarCheck2,
+  CheckCircle2,
   Filter,
   RefreshCw,
+  TrendingDown,
+  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
@@ -20,7 +24,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 import type { ModuleId } from '../types/erp.ts';
 
 interface DashboardData {
@@ -34,6 +38,26 @@ interface DashboardData {
     ecartPlanReal: number;
     tauxRealisation: number;
     totalRepairQty: number;
+  };
+  planningDashboard?: {
+    source: 'daily_targets' | 'mes_plan';
+    targetCount: number;
+    plannedQty: number;
+    actualQty: number;
+    gap: number;
+    achievementRate: number;
+    status: 'ABOVE' | 'EQUAL' | 'BELOW' | 'NO_TARGET';
+    targetsAbove: number;
+    targetsEqual: number;
+    targetsBelow: number;
+    dailyComparison: Array<{
+      date: string;
+      plannedQty: number;
+      actualQty: number;
+      gap: number;
+      rate: number;
+      status: 'ABOVE' | 'EQUAL' | 'BELOW' | 'NO_TARGET';
+    }>;
   };
   charts: {
     dailyEvolution: Array<{ date: string; realQty: number; planQty: number; repairQty: number }>;
@@ -361,6 +385,129 @@ export const DashboardPage: React.FC<{
               <div className="mt-1 text-xs text-slate-500">Indicateur qualité isolé</div>
             </div>
           </section>
+
+          {/* Planning vs Actual Production Dashboard */}
+          {data.planningDashboard && (
+            <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <CalendarCheck2 className="w-4 h-4 text-[#0056B3]" />
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Tableau de Bord Planning vs Réalisation Journalière
+                    </h2>
+                    <p className="text-[11px] text-slate-500">
+                      {data.planningDashboard.source === 'daily_targets'
+                        ? `Comparaison automatique avec ${data.planningDashboard.targetCount} objectif(s) journalier(s) saisi(s).`
+                        : 'Basé sur le Plan Qty MES (aucun objectif journalier personnalisé saisi pour ce filtre).'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {data.planningDashboard.status === 'ABOVE' && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold bg-emerald-50 text-emerald-700 border-emerald-200">
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      Objectif dépassé
+                    </span>
+                  )}
+                  {data.planningDashboard.status === 'EQUAL' && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold bg-sky-50 text-sky-700 border-sky-200">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Objectif atteint
+                    </span>
+                  )}
+                  {data.planningDashboard.status === 'BELOW' && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold bg-amber-50 text-amber-800 border-amber-200">
+                      <TrendingDown className="w-3.5 h-3.5" />
+                      Sous objectif
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('planning')}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#0056B3] hover:bg-sky-50 rounded border border-slate-200 bg-white whitespace-nowrap"
+                  >
+                    <span>Gérer le Planning</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                <div className="lg:col-span-5 grid grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/60">
+                    <div className="text-[11px] font-medium text-slate-500">Production Planifiée</div>
+                    <div className="mt-1 text-xl font-bold font-mono-tabular text-[#0B1E3D]">
+                      {fmtNum(data.planningDashboard.plannedQty)}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/60">
+                    <div className="text-[11px] font-medium text-slate-500">Production Réalisée</div>
+                    <div className="mt-1 text-xl font-bold font-mono-tabular text-[#0056B3]">
+                      {fmtNum(data.planningDashboard.actualQty)}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/60">
+                    <div className="text-[11px] font-medium text-slate-500">Écart de Production</div>
+                    <div
+                      className={`mt-1 text-xl font-bold font-mono-tabular ${
+                        data.planningDashboard.gap > 0
+                          ? 'text-emerald-700'
+                          : data.planningDashboard.gap === 0 && data.planningDashboard.plannedQty > 0
+                            ? 'text-sky-700'
+                            : data.planningDashboard.gap < 0
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      {data.planningDashboard.gap > 0 ? '+' : ''}
+                      {fmtNum(data.planningDashboard.gap)}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/60">
+                    <div className="text-[11px] font-medium text-slate-500">Taux de Réalisation</div>
+                    <div className="mt-1 text-xl font-bold font-mono-tabular text-slate-900">
+                      {data.planningDashboard.achievementRate.toFixed(1)}%
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full ${
+                          data.planningDashboard.status === 'ABOVE'
+                            ? 'bg-emerald-600'
+                            : data.planningDashboard.status === 'EQUAL'
+                              ? 'bg-[#0056B3]'
+                              : 'bg-amber-500'
+                        }`}
+                        style={{
+                          width: `${Math.min(100, Math.max(0, data.planningDashboard.achievementRate))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 min-h-[180px]">
+                  {data.planningDashboard.dailyComparison.length === 0 ? (
+                    <div className="h-full rounded-md border border-dashed border-slate-200 flex items-center justify-center text-xs text-slate-500 p-6 text-center">
+                      Aucun objectif journalier ni production sur la période sélectionnée.
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={190}>
+                      <BarChart data={data.planningDashboard.dailyComparison.slice(-14)}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                        <YAxis tick={{ fontSize: 10 }} />
+                        <Tooltip />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="plannedQty" name="Planifié" fill="#94A3B8" radius={[2, 2, 0, 0]} />
+                        <Bar dataKey="actualQty" name="Réalisé" fill="#0056B3" radius={[2, 2, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Operational Alerts Center */}
           <section className="bg-white border border-slate-200 rounded-lg p-5">

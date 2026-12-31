@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileText, Printer } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 import type { ProductionLine } from '../types/erp.ts';
 
 const REPORT_TYPES = [

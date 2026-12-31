@@ -43,13 +43,16 @@ export const rolePermissions = pgTable(
   ],
 );
 
-// 2. USERS
+// 2. USERS & SESSIONS
 export const users = pgTable(
   'users',
   {
     id: serial('id').primaryKey(),
     uid: text('uid').notNull().unique(),
-    email: text('email').notNull().unique(),
+    matricule: text('matricule'),
+    passwordHash: text('password_hash'),
+    mustChangePassword: boolean('must_change_password').notNull().default(false),
+    email: text('email').unique(),
     username: text('username').notNull(),
     fullName: text('full_name').notNull(),
     roleId: integer('role_id')
@@ -60,7 +63,27 @@ export const users = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('users_role_idx').on(table.roleId)],
+  (table) => [
+    index('users_role_idx').on(table.roleId),
+    uniqueIndex('users_matricule_unique_idx').on(table.matricule),
+  ],
+);
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('user_sessions_user_idx').on(table.userId),
+    index('user_sessions_expires_idx').on(table.expiresAt),
+  ],
 );
 
 // 3. MASTER DATA: BRANDS, PRODUCTION LINES, LINE ALIASES, MODELS, KITS, MES MAPPINGS

@@ -204,8 +204,8 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-4 shrink-0">
-            <span className="text-xs text-slate-500 hidden md:inline whitespace-nowrap">
-              {user.email} · FR
+            <span className="text-xs text-slate-500 hidden md:inline whitespace-nowrap font-mono-tabular">
+              Mat. {user.matricule} · {user.roleName}
             </span>
             <button
               type="button"

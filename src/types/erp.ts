@@ -15,13 +15,15 @@ export type ModuleId =
 export interface AuthUser {
   id: number;
   uid: string;
-  email: string;
+  matricule: string;
+  email: string | null;
   username: string;
   fullName: string;
   roleId: number;
   roleCode: string;
   roleName: string;
   isActive: boolean;
+  mustChangePassword?: boolean;
   permissions: string[];
 }
 

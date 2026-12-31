@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Database, Download } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { Database, Download, RotateCcw, ShieldAlert } from 'lucide-react';
+import {
+  formatResetSummary,
+  RESET_SCOPE_META,
+  ResetConfirmModal,
+  type ResetScope,
+} from '../components/ResetConfirmModal.tsx';
+import { authFetch } from '../lib/auth.ts';
 
 interface SettingItem {
   id: number;
@@ -17,6 +23,8 @@ export const SettingsPage: React.FC = () => {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busyDemo, setBusyDemo] = useState(false);
+  const [selectedScope, setSelectedScope] = useState<ResetScope>('planning');
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -130,7 +138,7 @@ export const SettingsPage: React.FC = () => {
           <li>Clé métier MES configurée : <span className="font-mono-tabular text-slate-900">Work Date + Code MES Brut + Ligne Normalisée</span>.</li>
           <li>Indoor (-I) et Outdoor (-O) suivis dans des balances de stock strictement séparées.</li>
           <li>Repair QTY isolé de la production réelle et n’entraîne aucune consommation automatique de Kit.</li>
-          <li>Aucune remise à zéro journalière ou mensuelle des soldes Kits (grand livre transactionnel continu).</li>
+          <li>Aucune remise à zéro automatique journalière ou mensuelle des soldes Kits (grand livre transactionnel continu). Seule la remise à zéro manuelle sécurisée par mot de passe Admin est autorisée.</li>
         </ul>
       </div>
 
@@ -172,6 +180,80 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Password-Verified Reset Zone (Admin only) */}
+      <div className="bg-white border border-red-200 rounded-lg p-6 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <div className="p-2 rounded-md bg-red-50 border border-red-200 text-red-700 shrink-0">
+            <ShieldAlert className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Zone de Remise à Zéro Sécurisée (Admin)
+            </h3>
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+              La saisie du mot de passe de votre compte administrateur connecté est obligatoire et vérifiée côté serveur avant toute suppression. Les comptes utilisateurs, modèles, Kits et journaux d’audit sont toujours préservés.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          {(Object.keys(RESET_SCOPE_META) as ResetScope[]).map((scopeKey) => {
+            const meta = RESET_SCOPE_META[scopeKey];
+            const active = selectedScope === scopeKey;
+            return (
+              <label
+                key={scopeKey}
+                className={`flex items-start gap-2.5 p-3 rounded-md border cursor-pointer transition-colors ${
+                  active
+                    ? 'border-red-400 bg-red-50/50'
+                    : 'border-slate-200 bg-slate-50/40 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="reset-scope"
+                  checked={active}
+                  onChange={() => setSelectedScope(scopeKey)}
+                  className="mt-0.5"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-900">{meta.label}</div>
+                  <div className="text-[11px] text-slate-600 leading-snug">{meta.description}</div>
+                </div>
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setError('');
+              setNotice('');
+              setResetModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Remise à zéro…</span>
+          </button>
+        </div>
+      </div>
+
+      {resetModalOpen && (
+        <ResetConfirmModal
+          scope={selectedScope}
+          onClose={() => setResetModalOpen(false)}
+          onSuccess={(deleted, scope) => {
+            setResetModalOpen(false);
+            setNotice(
+              `Remise à zéro « ${RESET_SCOPE_META[scope].label} » effectuée : ${formatResetSummary(deleted)}.`,
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

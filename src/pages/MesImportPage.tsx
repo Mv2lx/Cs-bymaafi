@@ -6,7 +6,7 @@ import {
   FileSpreadsheet,
   Upload,
 } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 
 interface MesMappingConfig {
   no: string;

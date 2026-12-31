@@ -32,15 +32,15 @@ export const SYSTEM_PERMISSIONS = [
 const SYSTEM_ROLES = [
   {
     code: 'ADMINISTRATEUR',
-    name: 'Administrateur',
-    description: 'Accès complet à l’ensemble des modules, utilisateurs, paramètres et audit.',
+    name: 'Admin',
+    description: 'Accès complet au système, y compris la gestion des comptes utilisateurs.',
     isSystem: true,
     perms: SYSTEM_PERMISSIONS.map((p) => p.code),
   },
   {
-    code: 'OPERATEUR',
-    name: 'Opérateur',
-    description: 'Saisie des arrivages, imports MES, objectifs et corrections autorisées.',
+    code: 'USER',
+    name: 'User',
+    description: 'Accès standard aux modules opérationnels sans gestion des comptes utilisateurs.',
     isSystem: true,
     perms: [
       'dashboard.view',
@@ -54,21 +54,6 @@ const SYSTEM_ROLES = [
       'planning.write',
       'masterdata.view',
       'masterdata.write',
-      'reports.export',
-    ],
-  },
-  {
-    code: 'CONSULTATION',
-    name: 'Consultation',
-    description: 'Accès en lecture seule aux tableaux de bord, stocks Kits et rapports.',
-    isSystem: true,
-    perms: [
-      'dashboard.view',
-      'arrivals.view',
-      'production.view',
-      'kits.view',
-      'planning.view',
-      'masterdata.view',
       'reports.export',
     ],
   },

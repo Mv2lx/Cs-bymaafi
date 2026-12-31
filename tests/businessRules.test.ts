@@ -286,3 +286,40 @@ test('Parses realistic 16-column CONDOR MES HTML-.xls export with title rows, me
   assert.equal(reconciliation.dailyChecks[1].matches, true);
 });
 
+test('Hashes passwords securely with scrypt, verifies timing-safely, and validates matricules', async () => {
+  const {
+    generateSessionToken,
+    hashPassword,
+    hashSessionToken,
+    validateMatricule,
+    validatePasswordStrength,
+    verifyPassword,
+  } = await import('../src/services/passwordService.ts');
+
+  const h1 = await hashPassword('StrongPass!2026');
+  const h2 = await hashPassword('StrongPass!2026');
+  assert.ok(h1.startsWith('scrypt$16384$8$1$'));
+  assert.notEqual(h1, h2); // unique random salt every time
+  assert.ok(!h1.includes('StrongPass!2026'));
+
+  assert.equal(await verifyPassword('StrongPass!2026', h1), true);
+  assert.equal(await verifyPassword('WrongPassword', h1), false);
+  assert.equal(await verifyPassword('StrongPass!2026', null), false);
+
+  assert.deepEqual(validateMatricule('30596'), { valid: true, matricule: '30596' });
+  assert.deepEqual(validateMatricule('  emp-01 '), { valid: true, matricule: 'EMP-01' });
+  assert.equal(validateMatricule('').valid, false);
+  assert.equal(validateMatricule('bad matricule!').valid, false);
+
+  assert.equal(validatePasswordStrength('12345').valid, false);
+  assert.equal(validatePasswordStrength('123456').valid, true);
+
+  const tok = generateSessionToken();
+  assert.ok(tok.length >= 40);
+  const th1 = hashSessionToken(tok);
+  const th2 = hashSessionToken(tok);
+  assert.equal(th1, th2);
+  assert.notEqual(th1, tok);
+});
+
+

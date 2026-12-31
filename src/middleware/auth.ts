@@ -1,96 +1,35 @@
 import type { Request, Response, NextFunction } from 'express';
-import { eq, sql } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { and, eq, gt } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { permissions, rolePermissions, roles, users } from '../db/schema.ts';
-import { ensureSystemSeeded } from '../services/bootstrap.ts';
+import { permissions, rolePermissions, roles, userSessions, users } from '../db/schema.ts';
+import { ensureSystemSeeded, SYSTEM_PERMISSIONS } from '../services/bootstrap.ts';
+import { hashSessionToken } from '../services/passwordService.ts';
 
 export interface AuthenticatedUser {
   id: number;
   uid: string;
-  email: string;
+  matricule: string;
+  email: string | null;
   username: string;
   fullName: string;
   roleId: number;
   roleCode: string;
   roleName: string;
   isActive: boolean;
+  mustChangePassword: boolean;
   permissions: string[];
 }
 
 export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
+  sessionTokenHash?: string;
 }
 
-const OWNER_ADMIN_EMAIL = (process.env['ADMIN_EMAIL'] ?? 'chmaafip@gmail.com').toLowerCase();
-
-async function syncAndLoadUser(
-  uid: string,
-  emailRaw: string,
-  displayName?: string,
-): Promise<AuthenticatedUser> {
+export async function loadAuthenticatedUserById(userId: number): Promise<AuthenticatedUser | null> {
   await ensureSystemSeeded();
 
-  const email = emailRaw.toLowerCase().trim();
-  const baseUsername = email.split('@')[0] || 'utilisateur';
-  const fullName = displayName?.trim() || baseUsername;
-
-  // Check if user exists by uid or pre-invited email
-  let [existing] = await db.select().from(users).where(eq(users.uid, uid));
-  if (!existing && email) {
-    const [byEmail] = await db.select().from(users).where(eq(users.email, email));
-    if (byEmail) {
-      const [updated] = await db
-        .update(users)
-        .set({
-          uid,
-          fullName: byEmail.fullName || fullName,
-          lastLoginAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(users.id, byEmail.id))
-        .returning();
-      existing = updated;
-    }
-  }
-
-  if (!existing) {
-    const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(users);
-    const shouldBeAdmin = count === 0 || email === OWNER_ADMIN_EMAIL;
-    const targetRoleCode = shouldBeAdmin ? 'ADMINISTRATEUR' : 'CONSULTATION';
-    const [targetRole] = await db.select().from(roles).where(eq(roles.code, targetRoleCode));
-    if (!targetRole) {
-      throw new Error('Rôle système introuvable.');
-    }
-
-    const [inserted] = await db
-      .insert(users)
-      .values({
-        uid,
-        email,
-        username: baseUsername,
-        fullName,
-        roleId: targetRole.id,
-        isActive: true,
-        lastLoginAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
-          email,
-          lastLoginAt: new Date(),
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-
-    existing = inserted;
-  } else {
-    await db
-      .update(users)
-      .set({ lastLoginAt: new Date() })
-      .where(eq(users.id, existing.id));
-  }
+  const [existing] = await db.select().from(users).where(eq(users.id, userId));
+  if (!existing) return null;
 
   const [roleRow] = await db.select().from(roles).where(eq(roles.id, existing.roleId));
   const permRows = await db
@@ -99,18 +38,35 @@ async function syncAndLoadUser(
     .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
     .where(eq(rolePermissions.roleId, existing.roleId));
 
+  const roleCode = roleRow?.code ?? 'USER';
+  const effectivePermissions =
+    roleCode === 'ADMINISTRATEUR'
+      ? SYSTEM_PERMISSIONS.map((p) => p.code)
+      : permRows.map((p) => p.code);
+
   return {
     id: existing.id,
     uid: existing.uid,
-    email: existing.email,
+    matricule: existing.matricule ?? existing.username,
+    email: existing.email ?? null,
     username: existing.username,
     fullName: existing.fullName,
     roleId: existing.roleId,
-    roleCode: roleRow?.code ?? 'CONSULTATION',
-    roleName: roleRow?.name ?? 'Consultation',
+    roleCode,
+    roleName: roleRow?.name ?? 'User',
     isActive: existing.isActive,
-    permissions: permRows.map((p) => p.code),
+    mustChangePassword: existing.mustChangePassword,
+    permissions: effectivePermissions,
   };
+}
+
+export function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  return token || null;
 }
 
 export const requireAuth = async (
@@ -118,28 +74,38 @@ export const requireAuth = async (
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentification requise : jeton manquant.' });
-    return;
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Authentification requise : jeton vide.' });
+  const rawToken = extractBearerToken(req);
+  if (!rawToken) {
+    res.status(401).json({ error: 'Authentification requise : veuillez vous connecter.' });
     return;
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    const email = decoded.email ?? '';
-    if (!email) {
-      res.status(401).json({ error: 'Compte sans adresse e-mail vérifiée.' });
+    const tokenHash = hashSessionToken(rawToken);
+    const now = new Date();
+    const [session] = await db
+      .select({
+        id: userSessions.id,
+        userId: userSessions.userId,
+        expiresAt: userSessions.expiresAt,
+      })
+      .from(userSessions)
+      .where(and(eq(userSessions.tokenHash, tokenHash), gt(userSessions.expiresAt, now)));
+
+    if (!session) {
+      res.status(401).json({ error: 'Session expirée ou invalide. Veuillez vous reconnecter.' });
       return;
     }
 
-    const authUser = await syncAndLoadUser(decoded.uid, email, decoded.name);
+    const authUser = await loadAuthenticatedUserById(session.userId);
+    if (!authUser) {
+      await db.delete(userSessions).where(eq(userSessions.id, session.id));
+      res.status(401).json({ error: 'Compte introuvable. Veuillez vous reconnecter.' });
+      return;
+    }
+
     if (!authUser.isActive) {
+      await db.delete(userSessions).where(eq(userSessions.userId, session.userId));
       res.status(403).json({
         error: 'Votre compte utilisateur est désactivé. Contactez un administrateur.',
       });
@@ -147,11 +113,27 @@ export const requireAuth = async (
     }
 
     req.authUser = authUser;
+    req.sessionTokenHash = tokenHash;
     next();
   } catch (error) {
     console.error('Auth verification error:', error);
     res.status(401).json({ error: 'Session expirée ou invalide. Veuillez vous reconnecter.' });
   }
+};
+
+export const requireAdmin = (req: AuthRequest, res: Response, next: NextFunction): void => {
+  const user = req.authUser;
+  if (!user) {
+    res.status(401).json({ error: 'Non authentifié.' });
+    return;
+  }
+  if (user.roleCode === 'ADMINISTRATEUR') {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Accès refusé : privilèges administrateur requis.',
+  });
 };
 
 export const requirePermission = (permissionCode: string) => {

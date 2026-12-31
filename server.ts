@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { adminRoutes } from './src/routes/adminRoutes.ts';
+import { authRoutes } from './src/routes/authRoutes.ts';
 import { dashboardRoutes } from './src/routes/dashboardRoutes.ts';
 import { masterDataRoutes } from './src/routes/masterDataRoutes.ts';
 import { mesAndReportsRoutes } from './src/routes/mesAndReportsRoutes.ts';
@@ -26,6 +27,7 @@ async function startServer() {
   });
 
   // REST API Routes
+  app.use('/api/auth', authRoutes);
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/master-data', masterDataRoutes);
   app.use('/api/shipments', shipmentRoutes);

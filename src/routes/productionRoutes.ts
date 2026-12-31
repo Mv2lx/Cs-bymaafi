@@ -447,10 +447,23 @@ productionRoutes.get('/by-line', requireAuth, requirePermission('production.view
   }
 });
 
-// PRODUCTION PLANNING — DAILY TARGETS & MONTHLY TARGETS (STRICTLY SEPARATE)
-productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'), async (_req, res) => {
+// PRODUCTION PLANNING — DAILY TARGETS & MONTHLY TARGETS (INTEGRATED WITH ACTUAL PRODUCTION)
+function classifyTargetStatus(actualQty: number, targetQty: number): 'ABOVE' | 'EQUAL' | 'BELOW' | 'NO_TARGET' {
+  if (targetQty <= 0) return 'NO_TARGET';
+  if (actualQty > targetQty) return 'ABOVE';
+  if (actualQty === targetQty) return 'EQUAL';
+  return 'BELOW';
+}
+
+productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'), async (req, res) => {
   try {
-    const [dTargets, mTargets, allProds, lines, allBrands] = await Promise.all([
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const lineId = req.query.lineId ? Number(req.query.lineId) : undefined;
+    const brandId = req.query.brandId ? Number(req.query.brandId) : undefined;
+
+    const [dTargetsAll, mTargetsAll, allProds, lines, allBrands] = await Promise.all([
       db.select().from(dailyTargets).orderBy(desc(dailyTargets.targetDate), desc(dailyTargets.id)),
       db.select().from(monthlyTargets).orderBy(desc(monthlyTargets.targetMonth), desc(monthlyTargets.id)),
       db.select().from(productionRecords),
@@ -461,6 +474,23 @@ productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'
     const lineById = new Map(lines.map((l) => [l.id, l.code]));
     const brandById = new Map(allBrands.map((b) => [b.id, b.name]));
 
+    const dTargets = dTargetsAll.filter((t) => {
+      if (startDate && t.targetDate < startDate) return false;
+      if (endDate && t.targetDate > endDate) return false;
+      if (month && !t.targetDate.startsWith(month)) return false;
+      if (lineId && Number.isFinite(lineId) && t.productionLineId !== lineId) return false;
+      if (brandId && Number.isFinite(brandId) && t.brandId !== brandId) return false;
+      return true;
+    });
+
+    const mTargets = mTargetsAll.filter((t) => {
+      if (month && t.targetMonth !== month) return false;
+      if (lineId && Number.isFinite(lineId) && t.productionLineId !== lineId) return false;
+      if (brandId && Number.isFinite(brandId) && t.brandId !== brandId) return false;
+      return true;
+    });
+
+    const matchedDailyProdIds = new Set<number>();
     const dailyComparison = dTargets.map((t) => {
       const matchingProds = allProds.filter((p) => {
         if (p.workDate !== t.targetDate) return false;
@@ -469,6 +499,9 @@ productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'
         if (t.brandId && p.brandId !== t.brandId) return false;
         return true;
       });
+      for (const p of matchingProds) {
+        matchedDailyProdIds.add(p.id);
+      }
       const actualQty = matchingProds.reduce((s, p) => s + p.realQty, 0);
       const gap = actualQty - t.targetQty;
       const rate = t.targetQty > 0 ? Number(((actualQty / t.targetQty) * 100).toFixed(1)) : 0;
@@ -480,9 +513,51 @@ productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'
         actualQty,
         gap,
         rate,
+        status: classifyTargetStatus(actualQty, t.targetQty),
       };
     });
 
+    // Build chronological Daily Planning vs Actual Chart across dates having a plan or production
+    const chartMap = new Map<string, { date: string; plannedQty: number; actualQty: number }>();
+    for (const t of dTargets) {
+      const cur = chartMap.get(t.targetDate) ?? { date: t.targetDate, plannedQty: 0, actualQty: 0 };
+      cur.plannedQty += t.targetQty;
+      chartMap.set(t.targetDate, cur);
+    }
+    const filteredProdsForChart = allProds.filter((p) => {
+      if (startDate && p.workDate < startDate) return false;
+      if (endDate && p.workDate > endDate) return false;
+      if (month && !p.workDate.startsWith(month)) return false;
+      if (lineId && Number.isFinite(lineId) && p.productionLineId !== lineId) return false;
+      if (brandId && Number.isFinite(brandId) && p.brandId !== brandId) return false;
+      return true;
+    });
+    for (const p of filteredProdsForChart) {
+      const cur = chartMap.get(p.workDate) ?? { date: p.workDate, plannedQty: 0, actualQty: 0 };
+      cur.actualQty += p.realQty;
+      chartMap.set(p.workDate, cur);
+    }
+    const dailyChart = Array.from(chartMap.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((d) => ({
+        ...d,
+        gap: d.actualQty - d.plannedQty,
+        rate: d.plannedQty > 0 ? Number(((d.actualQty / d.plannedQty) * 100).toFixed(1)) : 0,
+        status: classifyTargetStatus(d.actualQty, d.plannedQty),
+      }));
+
+    const dailyPlannedTotal = dTargets.reduce((s, t) => s + t.targetQty, 0);
+    const dailyActualTotal =
+      dTargets.length > 0
+        ? allProds
+            .filter((p) => matchedDailyProdIds.has(p.id))
+            .reduce((s, p) => s + p.realQty, 0)
+        : filteredProdsForChart.reduce((s, p) => s + p.realQty, 0);
+    const dailyGap = dailyActualTotal - dailyPlannedTotal;
+    const dailyRate =
+      dailyPlannedTotal > 0 ? Number(((dailyActualTotal / dailyPlannedTotal) * 100).toFixed(1)) : 0;
+
+    const matchedMonthlyProdIds = new Set<number>();
     const monthlyComparison = mTargets.map((t) => {
       const matchingProds = allProds.filter((p) => {
         if (!p.workDate.startsWith(t.targetMonth)) return false;
@@ -491,6 +566,9 @@ productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'
         if (t.brandId && p.brandId !== t.brandId) return false;
         return true;
       });
+      for (const p of matchingProds) {
+        matchedMonthlyProdIds.add(p.id);
+      }
       const actualQty = matchingProds.reduce((s, p) => s + p.realQty, 0);
       const gap = actualQty - t.targetQty;
       const rate = t.targetQty > 0 ? Number(((actualQty / t.targetQty) * 100).toFixed(1)) : 0;
@@ -502,12 +580,47 @@ productionRoutes.get('/planning', requireAuth, requirePermission('planning.view'
         actualQty,
         gap,
         rate,
+        status: classifyTargetStatus(actualQty, t.targetQty),
       };
     });
+
+    const monthlyPlannedTotal = mTargets.reduce((s, t) => s + t.targetQty, 0);
+    const monthlyActualTotal =
+      mTargets.length > 0
+        ? allProds
+            .filter((p) => matchedMonthlyProdIds.has(p.id))
+            .reduce((s, p) => s + p.realQty, 0)
+        : 0;
+    const monthlyGap = monthlyActualTotal - monthlyPlannedTotal;
+    const monthlyRate =
+      monthlyPlannedTotal > 0
+        ? Number(((monthlyActualTotal / monthlyPlannedTotal) * 100).toFixed(1))
+        : 0;
 
     res.json({
       dailyTargets: dailyComparison,
       monthlyTargets: monthlyComparison,
+      dailyChart,
+      dailySummary: {
+        plannedQty: dailyPlannedTotal,
+        actualQty: dailyActualTotal,
+        gap: dailyGap,
+        rate: dailyRate,
+        status: classifyTargetStatus(dailyActualTotal, dailyPlannedTotal),
+        aboveCount: dailyComparison.filter((d) => d.status === 'ABOVE').length,
+        equalCount: dailyComparison.filter((d) => d.status === 'EQUAL').length,
+        belowCount: dailyComparison.filter((d) => d.status === 'BELOW').length,
+      },
+      monthlySummary: {
+        plannedQty: monthlyPlannedTotal,
+        actualQty: monthlyActualTotal,
+        gap: monthlyGap,
+        rate: monthlyRate,
+        status: classifyTargetStatus(monthlyActualTotal, monthlyPlannedTotal),
+        aboveCount: monthlyComparison.filter((m) => m.status === 'ABOVE').length,
+        equalCount: monthlyComparison.filter((m) => m.status === 'EQUAL').length,
+        belowCount: monthlyComparison.filter((m) => m.status === 'BELOW').length,
+      },
     });
   } catch (error) {
     console.error('Planning fetch error:', error);
@@ -544,7 +657,7 @@ productionRoutes.post('/planning/daily', requireAuth, requirePermission('plannin
 
     await writeAuditLog(db, {
       userId: req.authUser!.id,
-      username: req.authUser!.username,
+      username: req.authUser!.matricule,
       operationType: 'CREATE',
       entityType: 'daily_targets',
       entityId: created.id,
@@ -588,7 +701,7 @@ productionRoutes.post('/planning/monthly', requireAuth, requirePermission('plann
 
     await writeAuditLog(db, {
       userId: req.authUser!.id,
-      username: req.authUser!.username,
+      username: req.authUser!.matricule,
       operationType: 'CREATE',
       entityType: 'monthly_targets',
       entityId: created.id,
@@ -621,15 +734,16 @@ productionRoutes.patch('/planning/:level/:id', requireAuth, requirePermission('p
         res.status(404).json({ error: 'Objectif introuvable.' });
         return;
       }
+      const nextDate = req.body.targetDate ? normalizeWorkDate(req.body.targetDate) ?? existing.targetDate : existing.targetDate;
       const [updated] = await db
         .update(dailyTargets)
-        .set({ targetQty, notes: notes ?? existing.notes, updatedAt: new Date() })
+        .set({ targetDate: nextDate, targetQty, notes: notes ?? existing.notes, updatedAt: new Date() })
         .where(eq(dailyTargets.id, id))
         .returning();
 
       await writeAuditLog(db, {
         userId: req.authUser!.id,
-        username: req.authUser!.username,
+        username: req.authUser!.matricule,
         operationType: 'UPDATE',
         entityType: 'daily_targets',
         entityId: id,
@@ -655,7 +769,7 @@ productionRoutes.patch('/planning/:level/:id', requireAuth, requirePermission('p
 
       await writeAuditLog(db, {
         userId: req.authUser!.id,
-        username: req.authUser!.username,
+        username: req.authUser!.matricule,
         operationType: 'UPDATE',
         entityType: 'monthly_targets',
         entityId: id,
@@ -671,5 +785,120 @@ productionRoutes.patch('/planning/:level/:id', requireAuth, requirePermission('p
   } catch (error) {
     console.error('Update target error:', error);
     res.status(500).json({ error: 'Erreur lors de la modification de l’objectif.' });
+  }
+});
+
+productionRoutes.delete('/planning/:level/:id', requireAuth, requirePermission('planning.write'), async (req: AuthRequest, res) => {
+  try {
+    const level = req.params.level;
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) {
+      res.status(400).json({ error: 'Identifiant invalide.' });
+      return;
+    }
+
+    if (level === 'daily') {
+      const [existing] = await db.select().from(dailyTargets).where(eq(dailyTargets.id, id));
+      if (!existing) {
+        res.status(404).json({ error: 'Objectif introuvable.' });
+        return;
+      }
+      await db.delete(dailyTargets).where(eq(dailyTargets.id, id));
+      await writeAuditLog(db, {
+        userId: req.authUser!.id,
+        username: req.authUser!.matricule,
+        operationType: 'DELETE',
+        entityType: 'daily_targets',
+        entityId: id,
+        previousValue: existing,
+        details: `Suppression objectif journalier ${existing.targetDate} (${existing.targetQty} unités)`,
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    if (level === 'monthly') {
+      const [existing] = await db.select().from(monthlyTargets).where(eq(monthlyTargets.id, id));
+      if (!existing) {
+        res.status(404).json({ error: 'Objectif introuvable.' });
+        return;
+      }
+      await db.delete(monthlyTargets).where(eq(monthlyTargets.id, id));
+      await writeAuditLog(db, {
+        userId: req.authUser!.id,
+        username: req.authUser!.matricule,
+        operationType: 'DELETE',
+        entityType: 'monthly_targets',
+        entityId: id,
+        previousValue: existing,
+        details: `Suppression objectif mensuel ${existing.targetMonth} (${existing.targetQty} unités)`,
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    res.status(400).json({ error: 'Niveau de planification invalide.' });
+  } catch (error) {
+    console.error('Delete target error:', error);
+    res.status(500).json({ error: 'Erreur lors de la suppression de l’objectif.' });
+  }
+});
+
+// Admin delete production record (restores Kit stock via compensating ledger delta)
+productionRoutes.delete('/records/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    if (req.authUser?.roleCode !== 'ADMINISTRATEUR') {
+      res.status(403).json({ error: 'Privilèges Admin requis pour supprimer une production.' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) {
+      res.status(400).json({ error: 'Identifiant invalide.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(productionRecords).where(eq(productionRecords.id, id));
+      if (!existing) {
+        throw new Error('NOT_FOUND');
+      }
+
+      if (existing.kitId && existing.realQty > 0) {
+        await applyInventoryDelta(tx as unknown as typeof db, {
+          kitId: existing.kitId,
+          transactionDate: existing.workDate,
+          transactionType: 'CORRECTION_PRODUCTION',
+          referenceType: 'MANUAL_CORRECTION',
+          referenceCode: `DEL-PROD-${id}`,
+          referenceId: id,
+          qtyIn: existing.realQty,
+          qtyOut: 0,
+          notes: `Annulation production ${existing.rawMesCode} du ${existing.workDate}`,
+          userId: req.authUser!.id,
+          username: req.authUser!.matricule,
+        });
+      }
+
+      await tx.delete(productionRecords).where(eq(productionRecords.id, id));
+
+      await writeAuditLog(tx as unknown as typeof db, {
+        userId: req.authUser!.id,
+        username: req.authUser!.matricule,
+        operationType: 'DELETE',
+        entityType: 'production_records',
+        entityId: id,
+        previousValue: existing,
+        details: `Suppression enregistrement production ${existing.rawMesCode} le ${existing.workDate}`,
+      });
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Enregistrement de production introuvable.' });
+      return;
+    }
+    console.error('Delete production record error:', error);
+    res.status(500).json({ error: 'Erreur lors de la suppression de l’enregistrement.' });
   }
 });

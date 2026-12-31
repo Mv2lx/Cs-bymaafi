@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link2, Plus } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch } from '../lib/auth.ts';
 import type { AuthUser, Brand, KitItem, LineAlias, MesMapping, ProductionLine } from '../types/erp.ts';
 
 export const MasterDataPage: React.FC<{ user: AuthUser }> = ({ user }) => {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Edit3, Eye, Plus, Search, X } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { Edit3, Eye, Plus, Search, Trash2, X } from 'lucide-react';
+import { authFetch } from '../lib/auth.ts';
 import type { AuthUser, Brand, ProductionLine } from '../types/erp.ts';
 
 interface ProductionRecordRow {
@@ -44,7 +44,8 @@ interface ModelDrilldown {
 }
 
 export const ReaParJourPage: React.FC<{ user: AuthUser }> = ({ user }) => {
-  const canWrite = user.roleCode === 'ADMINISTRATEUR' || user.permissions.includes('production.write');
+  const isAdmin = user.roleCode === 'ADMINISTRATEUR';
+  const canWrite = isAdmin || user.permissions.includes('production.write');
 
   const [tab, setTab] = useState<'daily' | 'monthly'>('daily');
   const [rows, setRows] = useState<ProductionRecordRow[]>([]);
@@ -84,6 +85,10 @@ export const ReaParJourPage: React.FC<{ user: AuthUser }> = ({ user }) => {
 
   // Drill-down modal
   const [drilldown, setDrilldown] = useState<ModelDrilldown | null>(null);
+
+  // Admin delete modal
+  const [deleteTarget, setDeleteTarget] = useState<ProductionRecordRow | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -185,6 +190,29 @@ export const ReaParJourPage: React.FC<{ user: AuthUser }> = ({ user }) => {
       await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur correction.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusyDelete(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await authFetch(`/api/production/records/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || 'Échec suppression de l’enregistrement.');
+      setNotice(
+        `Enregistrement ${deleteTarget.rawMesCode} (${deleteTarget.workDate}) supprimé et stock Kit réajusté.`,
+      );
+      setDeleteTarget(null);
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erreur suppression.');
+    } finally {
+      setBusyDelete(false);
     }
   };
 
@@ -333,21 +361,33 @@ export const ReaParJourPage: React.FC<{ user: AuthUser }> = ({ user }) => {
                       <td className="py-2.5 px-4 text-right font-mono-tabular text-amber-700">{r.repairQty}</td>
                       <td className="py-2.5 px-4 text-slate-500">{r.importRef ?? 'MANUEL'}</td>
                       <td className="py-2.5 px-4 text-right">
-                        {canWrite && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditing(r);
-                              setEditPlan(r.planQty);
-                              setEditReal(r.realQty);
-                              setEditRepair(r.repairQty);
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 border border-slate-200 rounded hover:bg-slate-100"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Éditer</span>
-                          </button>
-                        )}
+                        <div className="flex items-center justify-end gap-1.5">
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditing(r);
+                                setEditPlan(r.planQty);
+                                setEditReal(r.realQty);
+                                setEditRepair(r.repairQty);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 border border-slate-200 rounded hover:bg-slate-100"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Éditer</span>
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(r)}
+                              className="inline-flex items-center gap-1 px-2 py-1 border border-red-200 text-red-700 rounded hover:bg-red-50"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Supprimer</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -560,6 +600,39 @@ export const ReaParJourPage: React.FC<{ user: AuthUser }> = ({ user }) => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN DELETE PRODUCTION RECORD MODAL */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg border border-slate-200 max-w-md w-full p-6 space-y-4 text-xs">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Confirmer la suppression de production
+            </h3>
+            <p className="text-slate-600 leading-relaxed">
+              Supprimer <span className="font-mono-tabular font-semibold text-slate-900">{deleteTarget.rawMesCode}</span> du{' '}
+              <span className="font-mono-tabular font-semibold text-slate-900">{deleteTarget.workDate}</span> ({deleteTarget.realQty.toLocaleString('fr-FR')} unités) ?
+              Le stock Kit associé sera automatiquement restauré par écriture compensatoire dans le grand livre.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-3.5 py-1.5 border border-slate-200 rounded-md"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={busyDelete}
+                onClick={() => void handleConfirmDelete()}
+                className="px-4 py-1.5 text-white bg-red-600 hover:bg-red-700 rounded-md font-medium disabled:opacity-50"
+              >
+                {busyDelete ? 'Suppression…' : 'Supprimer'}
+              </button>
             </div>
           </div>
         </div>
